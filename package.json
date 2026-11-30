@@ -1,0 +1,121 @@
+{
+  "name": "vscode-mcp-bridge",
+  "displayName": "MCP Bridge",
+  "description": "Turns every VS Code window into an MCP server so windows (and external agents) can interact with each other's workspaces.",
+  "version": "0.1.0",
+  "publisher": "frederick623",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "vscode": "^1.101.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "mcp",
+    "model context protocol",
+    "agent",
+    "multi-window"
+  ],
+  "main": "./out/extension.js",
+  "bin": {
+    "vscode-mcp-bridge": "./out/stdioProxy.js"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Terminal and command tools cannot be enabled from the settings of an untrusted workspace.",
+      "restrictedConfigurations": [
+        "mcpBridge.enableWriteTools",
+        "mcpBridge.enableTerminalTool",
+        "mcpBridge.enableCommandTool"
+      ]
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "mcpBridge.copyConfig",
+        "title": "Copy Connection Config",
+        "category": "MCP Bridge"
+      },
+      {
+        "command": "mcpBridge.showInstances",
+        "title": "Show Running Instances",
+        "category": "MCP Bridge"
+      },
+      {
+        "command": "mcpBridge.restart",
+        "title": "Restart Server",
+        "category": "MCP Bridge"
+      },
+      {
+        "command": "mcpBridge.showLog",
+        "title": "Show Log",
+        "category": "MCP Bridge"
+      }
+    ],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "mcpBridge.peers",
+        "label": "Other VS Code Windows (MCP Bridge)"
+      }
+    ],
+    "configuration": {
+      "title": "MCP Bridge",
+      "properties": {
+        "mcpBridge.port": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Port for this window's MCP server. 0 picks a free port. If the port is busy a free one is used instead."
+        },
+        "mcpBridge.exposePeersToChat": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer the other running VS Code windows as MCP servers to this window's chat/agent mode."
+        },
+        "mcpBridge.enableWriteTools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Expose tools that modify files (write_file, edit_file)."
+        },
+        "mcpBridge.enableTerminalTool": {
+          "type": "boolean",
+          "default": false,
+          "description": "Expose run_terminal_command, which lets MCP clients run shell commands in this window's integrated terminal."
+        },
+        "mcpBridge.enableCommandTool": {
+          "type": "boolean",
+          "default": false,
+          "description": "Expose execute_vscode_command, which lets MCP clients run arbitrary VS Code commands in this window."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -w -p .",
+    "test": "npm run compile && node --test out/test/",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.101.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/frederick623/vscode-mcp-bridge.git"
+  }
+}
