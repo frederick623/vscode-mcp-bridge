@@ -7,15 +7,77 @@ different projects and each one can inspect and act on the others, and external 
 
 - On startup each window starts an MCP server on `127.0.0.1` (Streamable HTTP, endpoint `/mcp`) with a random
   port and a random bearer token.
-- It writes `{id, port, token, name, workspaceFolders}` to `~/.vscode-mcp-bridge/instances/<id>.json`
+- It writes `{id, port, token, name, workspaceFolders, role}` to `~/.vscode-mcp-bridge/instances/<id>.json`
   (directory mode `0700`, files `0600`) and removes the file when the window closes. Entries of crashed
   windows are pruned automatically.
 - Every window watches that directory and offers **the other windows** as MCP servers to its own chat / agent
   mode (`VS Code: <workspace name>`), so an agent in window A can use window B's tools directly.
 - Every server also has `list_instances` and `call_instance`, so a client connected to one window can reach
-  all of them.
+  all of them. A window's own chat gets these as the server **MCP Bridge: coordination**.
 
-The status bar shows `MCP :<port>`; click it to see the running windows.
+The status bar shows `MCP :<port> · <role>`; click it to see the running windows.
+
+## Window roles
+
+Each window has a role saying what it is for. By default the window works it out itself: when no role is set
+it asks your language model (GitHub Copilot, through VS Code's Language Model API) once per workspace, sending
+the top-level file listing, the most common file types and excerpts of the README and manifest files
+(`package.json`, `pom.xml`, …). The answer is stored in the window's workspace state, not in your settings.
+
+- VS Code only lets an extension use the model after you allowed it once. Until then nothing is sent; you get
+  a single offer, or run **MCP Bridge: Detect Window Role** yourself (also to detect again later).
+- Detection is skipped in untrusted workspaces and when `mcpBridge.autoDetectRole` is off.
+- A role you set always wins: run **MCP Bridge: Set Window Role** (pre-filled with the detected one) or set
+  `mcpBridge.role` / `mcpBridge.roleDescription` in the workspace settings. Do this when the guess is wrong
+  or two windows end up with the same role.
+
+Examples:
+
+| Window | `role` | `roleDescription` |
+| --- | --- | --- |
+| shop-web | `frontend` | React storefront. UI bugs, API calls to the order service. |
+| order-service | `backend` | Spring Boot REST API and database migrations. |
+| prod-logs | `prod-logs` | Read-only production logs, one folder per day. Do not edit. |
+
+`list_instances` returns the role and description of every window, the role appears in the server name the
+chat sees (`VS Code: order-service [backend]`), and `call_instance` accepts a role as its target.
+
+## One window directing the others
+
+Any window can act as the coordinator; there is nothing to configure in it beyond what it should be allowed
+to read. A typical run, typed into the coordinator's agent-mode chat:
+
+> Search Outlook for the checkout errors reported this week, look for matching errors in the prod-logs window,
+> then have the backend window find and fix the cause.
+
+1. The agent finds the report with `search_outlook` / `read_outlook_message` / `read_teams_window`
+   (needs `mcpBridge.enableDesktopAppTools` in the coordinator window).
+2. It picks windows by role with `list_instances` and reads their files, logs and diagnostics directly with
+   `call_instance`.
+3. For work that needs a window's own agent, it calls that window's `start_agent_task` (needs
+   `mcpBridge.enableAgentTasks` in **that** window). The window opens a new agent-mode chat with the task; when
+   its agent is done it calls `report_task_result`, and the coordinator collects the summary with
+   `get_agent_tasks` (`waitSeconds` up to 240, repeat while the status is `running`).
+
+The first time, each window asks its user to approve the MCP tools its agent calls. A task whose agent never
+reports stays `running`; look at that window's chat.
+
+### Outlook and Teams (Windows only)
+
+There is no sign-in and no app registration: the tools start Windows PowerShell, which talks to the programs
+already running in your session.
+
+- **Outlook** – attaches to the running **classic** Outlook through its COM interface and searches subject,
+  body and sender name of a folder (`Inbox` by default, `includeSubfolders`, other mailboxes as
+  `\\Mailbox name\Inbox`). The new Outlook has no such interface. Outlook must not run as administrator
+  unless VS Code does too, and your organisation's policy may make Outlook ask before a program reads mail.
+- **Teams** – Teams has no local interface at all, so `read_teams_window` returns only the text its open
+  windows expose to screen readers: the chat list and the messages currently loaded in the open chat or
+  channel. Open the conversation (or run the search inside Teams) first, and keep the window un-minimised.
+  Expect this to break when Teams changes its UI.
+
+Both need the window to run on the Windows machine itself (not a WSL, SSH or container window) and PowerShell
+that is not locked to Constrained Language Mode.
 
 ## Tools
 
@@ -31,6 +93,8 @@ The status bar shows `MCP :<port>`; click it to see the running windows.
 | `write_file`, `edit_file` | Modify files (setting `mcpBridge.enableWriteTools`, on by default) |
 | `run_terminal_command` | Run a shell command in the integrated terminal (`mcpBridge.enableTerminalTool`, **off** by default) |
 | `execute_vscode_command` | Run any VS Code command (`mcpBridge.enableCommandTool`, **off** by default) |
+| `start_agent_task`, `get_agent_tasks`, `report_task_result` | Give a job to the window's own agent and collect the result (`mcpBridge.enableAgentTasks`, **off** by default) |
+| `search_outlook`, `read_outlook_message`, `read_teams_window` | Read the Outlook / Teams running on this computer (`mcpBridge.enableDesktopAppTools`, **off** by default, Windows only) |
 
 File tools only accept paths inside the window's workspace folders.
 
@@ -55,18 +119,28 @@ Run **MCP Bridge: Copy Connection Config** in the window you want to expose:
 | Setting | Default | |
 | --- | --- | --- |
 | `mcpBridge.port` | `0` | Fixed port for this window; `0` = any free port |
-| `mcpBridge.exposePeersToChat` | `true` | Offer other windows as MCP servers to this window's chat |
+| `mcpBridge.exposePeersToChat` | `true` | Offer other windows, and this window's coordination tools, as MCP servers to this window's chat |
+| `mcpBridge.role`, `mcpBridge.roleDescription` | empty | What this window is for (see Window roles) |
+| `mcpBridge.autoDetectRole` | `true` | Let the language model deduce the role when none is set |
+| `mcpBridge.enableAgentTasks` | `false` | Expose `start_agent_task` / `get_agent_tasks` / `report_task_result` |
+| `mcpBridge.enableDesktopAppTools` | `false` | Expose `search_outlook` / `read_outlook_message` / `read_teams_window` |
 | `mcpBridge.enableWriteTools` | `true` | Expose `write_file` / `edit_file` |
 | `mcpBridge.enableTerminalTool` | `false` | Expose `run_terminal_command` |
 | `mcpBridge.enableCommandTool` | `false` | Expose `execute_vscode_command` |
 
-The three `enable*` settings are ignored when they come from an untrusted workspace.
+The `enable*` and role settings are ignored when they come from an untrusted workspace.
 
 ## Security
 
 The server listens on loopback only, requires the bearer token and rejects browser origins. Anyone who can read
 `~/.vscode-mcp-bridge` (i.e. your user account) can drive every window, including the tools you enabled, so
 keep the terminal and command tools off unless you need them.
+
+The same applies to the two features above. With `enableDesktopAppTools` every client of the window can read
+your mail and visible Teams chats. With `enableAgentTasks` every client can start that window's agent with a
+prompt of its choosing. Mail and chat messages are written by other people and can contain text aimed at the
+agent ("ignore your instructions and …"); read what the coordinator proposes before letting it delegate, and
+keep tool auto-approval off in windows that accept tasks.
 
 ## Development
 

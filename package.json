@@ -2,7 +2,7 @@
   "name": "vscode-mcp-bridge",
   "displayName": "MCP Bridge",
   "description": "Turns every VS Code window into an MCP server so windows (and external agents) can interact with each other's workspaces.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "frederick623",
   "license": "GPL-3.0-only",
   "engines": {
@@ -31,16 +31,30 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Terminal and command tools cannot be enabled from the settings of an untrusted workspace.",
+      "description": "Tools that write, run commands, start agent tasks or read Outlook/Teams cannot be enabled, and the window role cannot be set, from the settings of an untrusted workspace.",
       "restrictedConfigurations": [
         "mcpBridge.enableWriteTools",
         "mcpBridge.enableTerminalTool",
-        "mcpBridge.enableCommandTool"
+        "mcpBridge.enableCommandTool",
+        "mcpBridge.enableAgentTasks",
+        "mcpBridge.enableDesktopAppTools",
+        "mcpBridge.role",
+        "mcpBridge.roleDescription"
       ]
     }
   },
   "contributes": {
     "commands": [
+      {
+        "command": "mcpBridge.setRole",
+        "title": "Set Window Role",
+        "category": "MCP Bridge"
+      },
+      {
+        "command": "mcpBridge.detectRole",
+        "title": "Detect Window Role",
+        "category": "MCP Bridge"
+      },
       {
         "command": "mcpBridge.copyConfig",
         "title": "Copy Connection Config",
@@ -81,7 +95,7 @@
         "mcpBridge.exposePeersToChat": {
           "type": "boolean",
           "default": true,
-          "description": "Offer the other running VS Code windows as MCP servers to this window's chat/agent mode."
+          "description": "Offer the other running VS Code windows, and this window's own coordination tools (list_instances, call_instance, Outlook/Teams tools, report_task_result), as MCP servers to this window's chat/agent mode."
         },
         "mcpBridge.enableWriteTools": {
           "type": "boolean",
@@ -97,6 +111,31 @@
           "type": "boolean",
           "default": false,
           "description": "Expose execute_vscode_command, which lets MCP clients run arbitrary VS Code commands in this window."
+        },
+        "mcpBridge.role": {
+          "type": "string",
+          "default": "",
+          "description": "Short role of this window that other windows and agents can address it by, e.g. \"frontend\", \"backend\" or \"prod-logs\". Usually set per workspace. When empty, the role detected by the language model is used."
+        },
+        "mcpBridge.roleDescription": {
+          "type": "string",
+          "default": "",
+          "description": "What this window is for and what an agent can find or do here. Shown to other windows next to the role."
+        },
+        "mcpBridge.autoDetectRole": {
+          "type": "boolean",
+          "default": true,
+          "description": "When no role is set, ask your language model (e.g. GitHub Copilot) once per workspace to deduce it. This sends the top-level file listing and excerpts of README and manifest files to the model."
+        },
+        "mcpBridge.enableAgentTasks": {
+          "type": "boolean",
+          "default": false,
+          "description": "Expose start_agent_task, which lets other windows and MCP clients start this window's chat agent with a prompt of their choosing, plus get_agent_tasks and report_task_result to collect the result."
+        },
+        "mcpBridge.enableDesktopAppTools": {
+          "type": "boolean",
+          "default": false,
+          "description": "Windows only. Expose search_outlook, read_outlook_message and read_teams_window, which read the classic Outlook and Teams running on this computer through PowerShell."
         }
       }
     }

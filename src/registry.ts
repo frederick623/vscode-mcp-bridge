@@ -10,6 +10,9 @@ export interface InstanceRecord {
   name: string;
   workspaceFolders: string[];
   startedAt: string;
+  /** What the window is for, e.g. "backend" or "prod-logs"; set by its user. */
+  role?: string;
+  roleDescription?: string;
 }
 
 export type PublicInstance = Omit<InstanceRecord, 'token' | 'pid'> & { isSelf?: boolean };
@@ -136,7 +139,7 @@ function contains(folder: string, target: string): boolean {
 
 /**
  * Finds the instance a human or agent means by `query`: an id, a workspace
- * name, or a path equal to / inside one of its workspace folders.
+ * name, a role, or a path equal to / inside one of its workspace folders.
  */
 export function resolveInstance(instances: InstanceRecord[], query: string): InstanceRecord {
   const q = query.trim();
@@ -145,6 +148,7 @@ export function resolveInstance(instances: InstanceRecord[], query: string): Ins
   const tiers: ((i: InstanceRecord) => boolean)[] = [
     (i) => i.id === q,
     (i) => i.name.toLowerCase() === lower,
+    (i) => i.role?.toLowerCase() === lower,
     (i) => looksLikePath && i.workspaceFolders.some((f) => normalize(f) === normalize(q)),
     (i) => i.workspaceFolders.some((f) => path.basename(f).toLowerCase() === lower),
     (i) => looksLikePath && i.workspaceFolders.some((f) => contains(f, q)),
@@ -167,5 +171,5 @@ export function resolveInstance(instances: InstanceRecord[], query: string): Ins
 }
 
 function describe(instances: InstanceRecord[]): string {
-  return instances.map((i) => `${i.name} (id ${i.id})`).join(', ');
+  return instances.map((i) => `${i.name} (id ${i.id}${i.role ? `, role ${i.role}` : ''})`).join(', ');
 }

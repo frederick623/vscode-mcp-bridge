@@ -34,8 +34,9 @@ export interface McpServerOptions {
   name: string;
   version: string;
   token: string;
-  instructions?: string;
-  getTools(): ToolDefinition[];
+  instructions?: string | (() => string);
+  /** `scope` is the ?scope= value of the request URL, letting one server offer a reduced tool set. */
+  getTools(scope?: string): ToolDefinition[];
   log?(message: string): void;
 }
 
@@ -128,6 +129,10 @@ export class McpHttpServer {
     });
   }
 
+  toolNames(scope?: string): string[] {
+    return this.options.getTools(scope).map((t) => t.name);
+  }
+
   private authorized(req: http.IncomingMessage): boolean {
     const expected = Buffer.from(`Bearer ${this.options.token}`);
     const actual = Buffer.from(req.headers.authorization ?? '');
@@ -148,7 +153,9 @@ export class McpHttpServer {
     if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) {
       return send(403, rpcError(null, -32000, 'Forbidden origin'));
     }
-    if ((req.url ?? '').split('?')[0] !== '/mcp') return send(404, rpcError(null, -32000, 'Not found'));
+    const [pathname, query = ''] = (req.url ?? '').split('?');
+    const scope = new URLSearchParams(query).get('scope') ?? undefined;
+    if (pathname !== '/mcp') return send(404, rpcError(null, -32000, 'Not found'));
     if (!this.authorized(req)) {
       return send(401, rpcError(null, -32000, 'Unauthorized'), { 'WWW-Authenticate': 'Bearer' });
     }
@@ -164,15 +171,15 @@ export class McpHttpServer {
 
     if (Array.isArray(body)) {
       if (body.length === 0) return send(400, rpcError(null, -32600, 'Invalid Request'));
-      const responses = (await Promise.all(body.map((m) => this.handleMessage(m)))).filter((r) => r !== undefined);
+      const responses = (await Promise.all(body.map((m) => this.handleMessage(m, scope)))).filter((r) => r !== undefined);
       return responses.length ? send(200, responses) : send(202);
     }
-    const response = await this.handleMessage(body as RpcMessage);
+    const response = await this.handleMessage(body as RpcMessage, scope);
     return response === undefined ? send(202) : send(200, response);
   }
 
   /** Returns the JSON-RPC response, or undefined for notifications. */
-  async handleMessage(message: RpcMessage): Promise<object | undefined> {
+  async handleMessage(message: RpcMessage, scope?: string): Promise<object | undefined> {
     if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0') {
       return rpcError(null, -32600, 'Invalid Request');
     }
@@ -194,18 +201,19 @@ export class McpHttpServer {
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested as string)
           ? requested
           : SUPPORTED_PROTOCOL_VERSIONS[0];
+        const instructions = typeof this.options.instructions === 'function' ? this.options.instructions() : this.options.instructions;
         return ok({
           protocolVersion,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: this.options.name, version: this.options.version },
-          ...(this.options.instructions ? { instructions: this.options.instructions } : {}),
+          ...(instructions ? { instructions } : {}),
         });
       }
       case 'ping':
         return ok({});
       case 'tools/list':
         return ok({
-          tools: this.options.getTools().map(({ name, description, inputSchema, annotations }) => ({
+          tools: this.options.getTools(scope).map(({ name, description, inputSchema, annotations }) => ({
             name,
             description,
             inputSchema,
@@ -213,7 +221,7 @@ export class McpHttpServer {
           })),
         });
       case 'tools/call': {
-        const tool = this.options.getTools().find((t) => t.name === params.name);
+        const tool = this.options.getTools(scope).find((t) => t.name === params.name);
         if (!tool) return rpcError(id, -32602, `Unknown tool: ${String(params.name)}`);
         const args = (params.arguments ?? {}) as Record<string, unknown>;
         if (typeOf(args) !== 'object') return rpcError(id, -32602, 'Tool arguments must be an object');
