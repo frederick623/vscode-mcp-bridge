@@ -142,6 +142,17 @@ prompt of its choosing. Mail and chat messages are written by other people and c
 agent ("ignore your instructions and …"); read what the coordinator proposes before letting it delegate, and
 keep tool auto-approval off in windows that accept tasks.
 
+## Setup
+
+Requires VS Code 1.101 or newer. To install from this repository:
+
+1. Run `npm install` in the repository.
+2. Run `npm run package` to build the extension. This creates a `.vsix` file in the repository root.
+3. In VS Code, run **Extensions: Install from VSIX...** from the Command Palette and select that file.
+4. Reload VS Code if prompted. MCP Bridge starts automatically in each window.
+
+To connect an external MCP client, run **MCP Bridge: Copy Connection Config** in the window you want to connect; see [Connecting external clients](#connecting-external-clients) for details.
+
 ## Development
 
 ```sh
