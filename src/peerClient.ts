@@ -1,6 +1,14 @@
 import { InstanceRecord, instanceUrl } from './registry';
 import type { CallToolResult } from './mcpServer';
 
+export type Post = (instance: InstanceRecord, message: unknown, timeoutMs?: number) => Promise<any>;
+
+/** The windows on the local machine of a remote (SSH, WSL, container) window, as seen by MCP Bridge Relay. */
+export interface Relay {
+  list(): Promise<InstanceRecord[]>;
+  rpc(id: string, message: unknown, timeoutMs?: number): Promise<any>;
+}
+
 /** Sends one JSON-RPC message to a window. Resolves to undefined for notifications. */
 export async function postRpc(instance: InstanceRecord, message: unknown, timeoutMs = 300_000): Promise<any> {
   let response: Response;
@@ -33,8 +41,9 @@ export async function callTool(
   name: string,
   args: Record<string, unknown>,
   timeoutMs?: number,
+  post: Post = postRpc,
 ): Promise<CallToolResult> {
-  const reply = await postRpc(
+  const reply = await post(
     instance,
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
     timeoutMs,
@@ -44,8 +53,8 @@ export async function callTool(
   return reply.result;
 }
 
-export async function listTools(instance: InstanceRecord): Promise<{ name: string; description: string }[]> {
-  const reply = await postRpc(instance, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 10_000);
+export async function listTools(instance: InstanceRecord, post: Post = postRpc): Promise<{ name: string; description: string }[]> {
+  const reply = await post(instance, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 10_000);
   if (reply?.error) throw new Error(`${instance.name}: ${reply.error.message}`);
   return reply?.result?.tools ?? [];
 }

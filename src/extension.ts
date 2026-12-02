@@ -1,14 +1,24 @@
 import { createHash, randomBytes } from 'crypto';
 import * as vscode from 'vscode';
-import { McpHttpServer } from './mcpServer';
-import { InstanceRecord, Registry, instanceUrl } from './registry';
+import { McpHttpServer, toToolResult, validateArgs } from './mcpServer';
+import type { Relay } from './peerClient';
+import { InstanceRecord, PublicInstance, Registry, instanceUrl } from './registry';
 import type { WindowRole } from './role';
 import { detectRole, pickModel } from './roleDetector';
 import { TaskStore } from './tasks';
-import { createTools, HUB_LABEL, HUB_TOOLS } from './tools';
+import { CHAT_TOOLS, createTools, HUB_LABEL, HUB_TOOLS } from './tools';
 
 const AUTO_ROLE_KEY = 'detectedRole';
 const OFFERED_KEY = 'roleDetectionOffered';
+
+/** Commands of MCP Bridge Relay, the companion extension that runs on the local machine of remote windows. */
+const RELAY_PUBLISH = 'mcpBridgeRelay.publish';
+const RELAY_UNPUBLISH = 'mcpBridgeRelay.unpublish';
+const RELAY_LIST = 'mcpBridgeRelay.list';
+const RELAY_RPC = 'mcpBridgeRelay.rpc';
+/** The relay's VSIX, shipped inside this extension so remote windows can install it on the local machine. */
+const RELAY_VSIX = 'out/mcp-bridge-relay.vsix';
+const RELAY_DECLINED_KEY = 'relayInstallDeclined';
 
 let registry: Registry | undefined;
 let server: McpHttpServer | undefined;
@@ -65,7 +75,86 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       ...(roleDescription ? { roleDescription } : {}),
     };
     reg.write(self);
+    void publishToRelay();
   };
+
+  // A remote (SSH, WSL, container) window runs on another machine than the windows of the user's desktop.
+  // MCP Bridge Relay, installed on the desktop, lists it there behind a forwarded port and reaches the
+  // desktop windows for it.
+  const remote = !!vscode.env.remoteName;
+  let forwarded: { port: number; localPort: number } | undefined;
+  let relayProblemLogged = false;
+  let relayConnected = false;
+  let relayOffered = false;
+  let relaySync = Promise.resolve();
+  const publishToRelay = (): Promise<void> => {
+    if (!remote) return relaySync;
+    return (relaySync = relaySync.then(async () => {
+      const record = self;
+      if (!record) return;
+      try {
+        if (forwarded?.port !== record.port) {
+          // Makes VS Code forward the port to the local machine.
+          const external = new URL((await vscode.env.asExternalUri(vscode.Uri.parse(`http://127.0.0.1:${record.port}/`))).toString(true));
+          if (!['localhost', '127.0.0.1'].includes(external.hostname) || !external.port) {
+            throw new Error(`port ${record.port} is exposed as ${external.origin}, not on localhost`);
+          }
+          forwarded = { port: record.port, localPort: Number(external.port) };
+        }
+        await vscode.commands.executeCommand(RELAY_PUBLISH, { ...record, port: forwarded.localPort });
+        if (relayProblemLogged) log.info('This window is listed on the local machine again.');
+        relayProblemLogged = false;
+        relayConnected = true;
+      } catch (err) {
+        relayConnected = false;
+        const message = (err as Error).message;
+        if (message.includes(RELAY_PUBLISH) && /not found/i.test(message)) void offerRelay();
+        if (relayProblemLogged) return;
+        relayProblemLogged = true;
+        log.info(`This remote window is not listed on the local machine (${message}). Install MCP Bridge Relay locally to connect it with your local windows.`);
+      }
+    }));
+  };
+  /** Installs the bundled relay on the local machine once the user agrees; VS Code puts UI extensions there. */
+  const offerRelay = async () => {
+    if (relayOffered || context.globalState.get(RELAY_DECLINED_KEY)) return;
+    relayOffered = true;
+    const choice = await vscode.window.showInformationMessage(
+      'MCP Bridge: the VS Code windows on your computer cannot see this remote window. Install MCP Bridge Relay on your computer to connect them?',
+      'Install',
+      "Don't Ask Again",
+    );
+    if (choice === "Don't Ask Again") await context.globalState.update(RELAY_DECLINED_KEY, true);
+    if (choice !== 'Install') return;
+    const vsix = vscode.Uri.joinPath(context.extensionUri, RELAY_VSIX);
+    try {
+      await vscode.commands.executeCommand('workbench.extensions.installExtension', vsix);
+      log.info('Installed MCP Bridge Relay on the local machine.');
+    } catch (err) {
+      log.error(`Could not install MCP Bridge Relay: ${(err as Error).message}`);
+      void vscode.window.showErrorMessage(
+        `MCP Bridge could not install the relay: ${(err as Error).message}. Copy ${vsix.fsPath} from this remote machine to your computer and install it there with "Extensions: Install from VSIX...".`,
+      );
+      return;
+    }
+    await publishToRelay();
+    if (relayConnected) return;
+    const reload = await vscode.window.showInformationMessage('MCP Bridge Relay is installed. Reload the window to connect it.', 'Reload Window');
+    if (reload) await vscode.commands.executeCommand('workbench.action.reloadWindow');
+  };
+  const relay: Relay | undefined = remote
+    ? {
+        list: async () => {
+          try {
+            const list = await vscode.commands.executeCommand<PublicInstance[]>(RELAY_LIST);
+            return (list ?? []).map((p) => ({ ...p, pid: 0, token: '', relayed: true }));
+          } catch {
+            return [];
+          }
+        },
+        rpc: async (target, message, timeoutMs) => vscode.commands.executeCommand(RELAY_RPC, target, message, timeoutMs),
+      }
+    : undefined;
 
   let lastPeers = '';
   const refresh = () => {
@@ -93,7 +182,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         '. Paths are relative to its workspace. Use list_instances (it shows the role of every window) and call_instance to reach other open VS Code windows. ' +
         "To hand a whole job to another window's own agent, run its start_agent_task tool through call_instance, then its get_agent_tasks tool with waitSeconds to collect the result.",
       getTools: (scope) => {
-        const all = createTools({ registry: reg, tasks, self: () => self! });
+        const all = createTools({ registry: reg, tasks, self: () => self!, relay });
         return scope === 'hub' ? all.filter((t) => HUB_TOOLS.has(t.name)) : all;
       },
       log: (m) => log.warn(m),
@@ -242,6 +331,46 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
+  // Native chat tools: usable right away, without the user starting an MCP server first.
+  const runChatTool = async (name: string, input: Record<string, unknown>): Promise<vscode.LanguageModelToolResult> => {
+    if (!vscode.workspace.getConfiguration('mcpBridge').get<boolean>('exposePeersToChat', true)) {
+      throw new Error('MCP Bridge chat tools are disabled by the mcpBridge.exposePeersToChat setting.');
+    }
+    if (!self) throw new Error('The MCP Bridge server of this window is not running.');
+    const tool = createTools({ registry: reg, tasks, self: () => self!, relay }).find((t) => t.name === name)!;
+    const args = input ?? {};
+    const invalid = validateArgs(tool.inputSchema, args);
+    if (invalid) throw new Error(invalid);
+    const result = toToolResult(await tool.handler(args));
+    const text = result.content.map((c) => (c.type === 'text' ? (c.text ?? '') : JSON.stringify(c))).join('\n');
+    if (result.isError) throw new Error(text);
+    return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(text)]);
+  };
+  if (typeof vscode.lm?.registerTool === 'function') {
+    for (const [chatName, mcpName] of Object.entries(CHAT_TOOLS)) {
+      context.subscriptions.push(
+        vscode.lm.registerTool<Record<string, unknown>>(chatName, {
+          invoke: (options) => runChatTool(mcpName, options.input),
+          prepareInvocation: ({ input }) => {
+            if (mcpName !== 'call_instance') return { invocationMessage: 'Listing the running VS Code windows' };
+            const target = String(input.instance);
+            if (!input.tool) return { invocationMessage: `Listing the tools of VS Code window "${target}"` };
+            // Runs the tool in another window, which may write files or run commands there: ask first.
+            return {
+              invocationMessage: `Running ${String(input.tool)} in VS Code window "${target}"`,
+              confirmationMessages: {
+                title: 'Run a tool in another VS Code window?',
+                message: new vscode.MarkdownString(
+                  `Run \`${String(input.tool)}\` in window **${target}** with:\n\n\`\`\`json\n${JSON.stringify(input.arguments ?? {}, null, 2)}\n\`\`\``,
+                ),
+              },
+            };
+          },
+        }),
+      );
+    }
+  }
+
   // Copilot usually registers its models after this extension has started.
   if (typeof vscode.lm?.onDidChangeChatModels === 'function') context.subscriptions.push(vscode.lm.onDidChangeChatModels(() => void autoDetect()));
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => void autoDetect()));
@@ -261,9 +390,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               // The version changes with every peer restart so VS Code re-reads its tool list.
               new vscode.McpHttpServerDefinition(labels.get(p.id)!, vscode.Uri.parse(instanceUrl(p)), { Authorization: `Bearer ${p.token}` }, `${version}+${p.id}`),
           );
-          if (self) {
+          const hubTools = server?.toolNames('hub') ?? [];
+          if (self && hubTools.length) {
             // This window's own coordination tools; the version follows the enabled tools so the list is re-read when settings change.
-            const hub = createHash('sha1').update(server?.toolNames('hub').join(',') ?? '').digest('hex').slice(0, 8);
+            const hub = createHash('sha1').update(hubTools.join(',')).digest('hex').slice(0, 8);
             definitions.unshift(
               new vscode.McpHttpServerDefinition(HUB_LABEL, vscode.Uri.parse(`${instanceUrl(self)}?scope=hub`), { Authorization: `Bearer ${token}` }, `${version}+${id}+${self.port}+${hub}`),
             );
@@ -278,7 +408,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export async function deactivate(): Promise<void> {
-  if (self) registry?.remove(self.id);
+  if (self) {
+    registry?.remove(self.id);
+    if (vscode.env.remoteName) await Promise.resolve(vscode.commands.executeCommand(RELAY_UNPUBLISH, self.id)).catch(() => undefined);
+  }
   self = undefined;
   await server?.close();
   server = undefined;

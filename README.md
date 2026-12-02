@@ -13,9 +13,28 @@ different projects and each one can inspect and act on the others, and external 
 - Every window watches that directory and offers **the other windows** as MCP servers to its own chat / agent
   mode (`VS Code: <workspace name>`), so an agent in window A can use window B's tools directly.
 - Every server also has `list_instances` and `call_instance`, so a client connected to one window can reach
-  all of them. A window's own chat gets these as the server **MCP Bridge: coordination**.
+  all of them. A window's own chat gets these as the built-in chat tools **List VS Code Windows**
+  (`#listInstances`) and **Call Another VS Code Window** (`#callInstance`), available without starting any MCP
+  server. Running a tool in another window asks for confirmation first. The extension also contributes chat
+  instructions telling the agent to look windows up with these tools when you mention one by name.
 
 The status bar shows `MCP :<port> · <role>`; click it to see the running windows.
+
+## Remote windows (SSH, WSL, containers)
+
+In a remote window MCP Bridge runs on the remote machine, so its registry and port are there. To connect it
+with the windows on your desktop it needs **MCP Bridge Relay** on the desktop. The relay ships inside MCP
+Bridge: the first time a remote window cannot reach it, MCP Bridge offers to install it, and VS Code puts it on
+the desktop. (To install it by hand, use `out/mcp-bridge-relay.vsix` of the extension with **Extensions:
+Install from VSIX...** in a local window.) It does nothing in local windows. For each remote window:
+
+- MCP Bridge asks VS Code to forward its port to the desktop and the relay writes its entry into the desktop
+  registry, so local windows, their chats and the stdio proxy see it like any other window.
+- `list_instances` and `call_instance` in the remote window also list and reach the desktop windows (marked
+  `relayed`) through the relay. They are not offered as MCP servers to the remote window's chat; use its
+  `#listInstances` and `#callInstance` chat tools.
+
+Remote windows on the same remote machine still find each other directly.
 
 ## Window roles
 
@@ -119,7 +138,7 @@ Run **MCP Bridge: Copy Connection Config** in the window you want to expose:
 | Setting | Default | |
 | --- | --- | --- |
 | `mcpBridge.port` | `0` | Fixed port for this window; `0` = any free port |
-| `mcpBridge.exposePeersToChat` | `true` | Offer other windows, and this window's coordination tools, as MCP servers to this window's chat |
+| `mcpBridge.exposePeersToChat` | `true` | Offer other windows as MCP servers, and `list_instances` / `call_instance` as chat tools, to this window's chat |
 | `mcpBridge.role`, `mcpBridge.roleDescription` | empty | What this window is for (see Window roles) |
 | `mcpBridge.autoDetectRole` | `true` | Let the language model deduce the role when none is set |
 | `mcpBridge.enableAgentTasks` | `false` | Expose `start_agent_task` / `get_agent_tasks` / `report_task_result` |

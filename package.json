@@ -5,6 +5,7 @@
   "version": "0.2.0",
   "publisher": "frederick623",
   "license": "GPL-3.0-only",
+  "icon": "images/icon.png",
   "engines": {
     "vscode": "^1.101.0"
   },
@@ -82,6 +83,62 @@
         "label": "Other VS Code Windows (MCP Bridge)"
       }
     ],
+    "chatInstructions": [
+      {
+        "path": "./chat/mcp-bridge.instructions.md",
+        "when": "config.mcpBridge.exposePeersToChat"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "mcpBridge_listInstances",
+        "toolReferenceName": "listInstances",
+        "displayName": "List VS Code Windows",
+        "userDescription": "Lists the running VS Code windows (MCP Bridge) with their role and workspace folders.",
+        "modelDescription": "Lists every running VS Code window (also called instance, workspace or MCP instance) on this machine, including this one (marked isSelf), with its id, name, workspace folders and, when set, its role (e.g. frontend, backend, prod-logs) and role description. In a remote (SSH, WSL, container) window the windows of the local machine are included too, marked relayed. Call it whenever the user mentions another VS Code window, instance, workspace, project or 'MCP instance' by name that is not one of your tool groups, before saying it cannot be found: those windows are not separate MCP tool groups. Then use mcpBridge_callInstance to work in them.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(window)",
+        "tags": [
+          "mcpBridge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "mcpBridge_callInstance",
+        "toolReferenceName": "callInstance",
+        "displayName": "Call Another VS Code Window",
+        "userDescription": "Runs a tool (read_file, search_text, get_diagnostics, ...) in another running VS Code window.",
+        "modelDescription": "Runs a tool in another running VS Code window and returns its result. Every window offers tools such as read_file, list_files, search_text, get_diagnostics, get_editor_state, workspace_symbols and find_references; call it with only \"instance\" to list the tools that window offers. To hand a whole job to that window's own agent, run its start_agent_task tool and then its get_agent_tasks tool with waitSeconds. Use mcpBridge_listInstances first to find the windows.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(remote)",
+        "tags": [
+          "mcpBridge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "instance": {
+              "type": "string",
+              "description": "Target window: id, workspace name, role, or workspace folder path (see mcpBridge_listInstances)."
+            },
+            "tool": {
+              "type": "string",
+              "description": "Name of the tool to run there. Omit to list the available tools."
+            },
+            "arguments": {
+              "type": "object",
+              "description": "Arguments for that tool."
+            }
+          },
+          "required": [
+            "instance"
+          ]
+        }
+      }
+    ],
     "configuration": {
       "title": "MCP Bridge",
       "properties": {
@@ -95,7 +152,7 @@
         "mcpBridge.exposePeersToChat": {
           "type": "boolean",
           "default": true,
-          "description": "Offer the other running VS Code windows, and this window's own coordination tools (list_instances, call_instance, Outlook/Teams tools, report_task_result), as MCP servers to this window's chat/agent mode."
+          "description": "Offer the other running VS Code windows as MCP servers, and list_instances / call_instance as chat tools, to this window's chat/agent mode. This window's other coordination tools (report_task_result, Outlook/Teams tools), when enabled, are offered as the \"MCP Bridge: coordination\" MCP server."
         },
         "mcpBridge.enableWriteTools": {
           "type": "boolean",
@@ -145,7 +202,8 @@
     "watch": "tsc -w -p .",
     "test": "npm run compile && node --test out/test/",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package --no-dependencies"
+    "package": "npm run package:relay && vsce package --no-dependencies",
+    "package:relay": "npm --prefix relay run package -- -o ../out/mcp-bridge-relay.vsix"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

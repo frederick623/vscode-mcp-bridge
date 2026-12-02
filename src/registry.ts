@@ -13,6 +13,8 @@ export interface InstanceRecord {
   /** What the window is for, e.g. "backend" or "prod-logs"; set by its user. */
   role?: string;
   roleDescription?: string;
+  /** Window on the local machine of a remote window, reached through MCP Bridge Relay rather than over HTTP. */
+  relayed?: boolean;
 }
 
 export type PublicInstance = Omit<InstanceRecord, 'token' | 'pid'> & { isSelf?: boolean };

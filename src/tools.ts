@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { filterLines, READ_OUTLOOK_SCRIPT, READ_TEAMS_SCRIPT, runPowerShell, SEARCH_OUTLOOK_SCRIPT } from './desktopApps';
 import { RawToolResult, ToolDefinition } from './mcpServer';
-import { callTool, listTools } from './peerClient';
+import { callTool, listTools, Post, postRpc, Relay } from './peerClient';
 import { InstanceRecord, Registry, resolveInstance, toPublic } from './registry';
 import { taskPrompt, TaskStore } from './tasks';
 
@@ -11,21 +11,32 @@ export interface ToolContext {
   registry: Registry;
   tasks: TaskStore;
   self(): InstanceRecord;
+  /** Set in remote windows: reaches the windows on the local machine. */
+  relay?: Relay;
 }
 
 /** Name under which a window's coordination tools are offered to its own chat. */
 export const HUB_LABEL = 'MCP Bridge: coordination';
 
-/** Tools offered to a window's own agent (scope "hub"); the rest would duplicate what that agent can already do. */
+/**
+ * Tools offered to a window's own agent (scope "hub"); the rest would duplicate what that agent can already do.
+ * list_instances and call_instance are offered to it as native chat tools instead (see CHAT_TOOLS).
+ */
 export const HUB_TOOLS = new Set([
-  'get_instance_info',
-  'list_instances',
-  'call_instance',
   'report_task_result',
   'search_outlook',
   'read_outlook_message',
   'read_teams_window',
 ]);
+
+/**
+ * Native chat tools (contributes.languageModelTools) mapped to the MCP tool they run. Unlike MCP servers, which
+ * VS Code starts on demand, they are available to the window's agent as soon as the extension is active.
+ */
+export const CHAT_TOOLS: Record<string, string> = {
+  mcpBridge_listInstances: 'list_instances',
+  mcpBridge_callInstance: 'call_instance',
+};
 
 const DEFAULT_EXCLUDE = '**/{node_modules,.git}/**';
 const MAX_READ_CHARS = 200_000;
@@ -217,6 +228,15 @@ const PATH_DESC = 'File path, absolute or relative to the workspace folder.';
 
 export function createTools(ctx: ToolContext): ToolDefinition[] {
   const config = vscode.workspace.getConfiguration('mcpBridge');
+  /** Windows of this machine, plus those of the local machine when this is a remote window. */
+  const instances = async (): Promise<InstanceRecord[]> => {
+    const own = ctx.registry.list();
+    if (!ctx.relay) return own;
+    const ids = new Set(own.map((i) => i.id));
+    return [...own, ...(await ctx.relay.list()).filter((i) => !ids.has(i.id))];
+  };
+  const post: Post = (instance, message, timeoutMs) =>
+    instance.relayed && ctx.relay ? ctx.relay.rpc(instance.id, message, timeoutMs) : postRpc(instance, message, timeoutMs);
   const tools: ToolDefinition[] = [
     {
       name: 'get_instance_info',
@@ -228,10 +248,10 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
     {
       name: 'list_instances',
       description:
-        'Lists every running VS Code window on this machine (including this one, marked isSelf) with its id, name, workspace folders and, when its user set one, its role (e.g. frontend, backend, prod-logs) and role description. Use it to pick the right target for call_instance.',
+        'Lists every running VS Code window on this machine (including this one, marked isSelf) with its id, name, workspace folders and, when its user set one, its role (e.g. frontend, backend, prod-logs) and role description. In a remote (SSH, WSL, container) window the windows of the local machine are included too, marked relayed, when MCP Bridge Relay is installed there. Use it to pick the right target for call_instance.',
       inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: true },
-      handler: async () => ctx.registry.list().map((i) => toPublic(i, ctx.self().id)),
+      handler: async () => (await instances()).map((i) => toPublic(i, ctx.self().id)),
     },
     {
       name: 'call_instance',
@@ -248,13 +268,13 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
       },
       annotations: { openWorldHint: false },
       handler: async (args) => {
-        const target = resolveInstance(ctx.registry.list(), String(args.instance));
+        const target = resolveInstance(await instances(), String(args.instance));
         if (!args.tool) {
-          return (await listTools(target)).filter((t) => t.name !== 'call_instance').map(({ name, description }) => ({ name, description }));
+          return (await listTools(target, post)).filter((t) => t.name !== 'call_instance').map(({ name, description }) => ({ name, description }));
         }
         // One hop only, so windows cannot bounce a request between each other.
         if (args.tool === 'call_instance') throw new Error('call_instance cannot be chained through another window.');
-        return new RawToolResult(await callTool(target, String(args.tool), (args.arguments ?? {}) as Record<string, unknown>));
+        return new RawToolResult(await callTool(target, String(args.tool), (args.arguments ?? {}) as Record<string, unknown>, undefined, post));
       },
     },
     {
