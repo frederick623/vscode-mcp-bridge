@@ -3,6 +3,21 @@
 Turns every VS Code window into an [MCP](https://modelcontextprotocol.io) server. Open several windows on
 different projects and each one can inspect and act on the others, and external agents can reach any of them.
 
+## Setup
+
+Requires VS Code 1.101 or newer. To install from this repository:
+
+1. Run `npm install` and `npm run package` to build the `.vsix` file.
+2. In VS Code, run **Extensions: Install from VSIX...** from the Command Palette and select the `.vsix` in the repository root. Reload if prompted.
+
+## Get started
+
+1. Open your projects in separate VS Code windows. MCP Bridge starts automatically in each window. For SSH, WSL, or containers, see [Remote windows](#remote-windows-ssh-wsl-containers).
+2. In any window's agent-mode chat, run **List VS Code Windows** (`#listInstances`). If you're using an [external MCP client](#connecting-external-clients), call `list_instances` instead. Check that each workspace you want to use appears in the result.
+3. From that same chat or client, give one prompt that names the workspaces and says what to do in each. In VS Code chat, approve cross-window tool calls when prompted.
+
+> Read the checkout API docs in `order-service`, then compare them with the checkout request in `shop-web` and summarize any differences.
+
 ## How it works
 
 - On startup each window starts an MCP server on `127.0.0.1` (Streamable HTTP, endpoint `/mcp`) with a random
@@ -61,7 +76,7 @@ Examples:
 `list_instances` returns the role and description of every window, the role appears in the server name the
 chat sees (`VS Code: order-service [backend]`), and `call_instance` accepts a role as its target.
 
-## One window directing the others
+## Advanced: delegating to other windows' agents
 
 Any window can act as the coordinator; there is nothing to configure in it beyond what it should be allowed
 to read. A typical run, typed into the coordinator's agent-mode chat:
@@ -160,17 +175,6 @@ your mail and visible Teams chats. With `enableAgentTasks` every client can star
 prompt of its choosing. Mail and chat messages are written by other people and can contain text aimed at the
 agent ("ignore your instructions and …"); read what the coordinator proposes before letting it delegate, and
 keep tool auto-approval off in windows that accept tasks.
-
-## Setup
-
-Requires VS Code 1.101 or newer. To install from this repository:
-
-1. Run `npm install` in the repository.
-2. Run `npm run package` to build the extension. This creates a `.vsix` file in the repository root.
-3. In VS Code, run **Extensions: Install from VSIX...** from the Command Palette and select that file.
-4. Reload VS Code if prompted. MCP Bridge starts automatically in each window.
-
-To connect an external MCP client, run **MCP Bridge: Copy Connection Config** in the window you want to connect; see [Connecting external clients](#connecting-external-clients) for details.
 
 ## Development
 
