@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { filterLines, READ_OUTLOOK_SCRIPT, READ_TEAMS_SCRIPT, runPowerShell, SEARCH_OUTLOOK_SCRIPT } from './desktopApps';
 import { RawToolResult, ToolDefinition } from './mcpServer';
-import { callTool, listTools, Post, postRpc, Relay } from './peerClient';
+import { batchCalls, callTool, listTools, MAX_BATCH_CALLS, Post, postRpc, Relay, resultText } from './peerClient';
 import { InstanceRecord, Registry, resolveInstance, toPublic } from './registry';
 import { taskPrompt, TaskStore } from './tasks';
 
@@ -256,19 +256,43 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
     {
       name: 'call_instance',
       description:
-        'Runs a tool in another VS Code window and returns its result. All windows offer the same kind of tools as this one (read_file, search_text, get_diagnostics, …); call it with only "instance" to list the tools that window offers. To hand a whole job to that window\'s own agent, run its start_agent_task tool and then its get_agent_tasks tool with waitSeconds.',
+        'Runs a tool in another VS Code window and returns its result. All windows offer the same kind of tools as this one (read_file, search_text, get_diagnostics, …); call it with only "instance" to list the tools that window offers. Pass "calls" instead of "tool" to run several independent tools there at once (e.g. a few searches or file reads) in a single round trip. To hand a whole job to that window\'s own agent, run its start_agent_task tool and then its get_agent_tasks tool with waitSeconds.',
       inputSchema: {
         type: 'object',
         properties: {
           instance: { type: 'string', description: 'Target window: id, workspace name, role, or workspace folder path (see list_instances).' },
           tool: { type: 'string', description: 'Name of the tool to run there. Omit to list the available tools.' },
           arguments: { type: 'object', description: 'Arguments for that tool.' },
+          calls: {
+            type: 'array',
+            description: `Instead of tool/arguments: up to ${MAX_BATCH_CALLS} independent tools to run there in parallel, e.g. [{"tool": "search_text", "arguments": {"query": "x"}}, {"tool": "read_file", "arguments": {"path": "a.cs"}}]. Results are returned in the same order.`,
+            items: {
+              type: 'object',
+              properties: { tool: { type: 'string' }, arguments: { type: 'object' } },
+              required: ['tool'],
+            },
+          },
         },
         required: ['instance'],
       },
       annotations: { openWorldHint: false },
       handler: async (args) => {
         const target = resolveInstance(await instances(), String(args.instance));
+        if (args.calls !== undefined) {
+          if (args.tool) throw new Error('Pass either "tool" or "calls", not both.');
+          const calls = batchCalls(args.calls);
+          const results = await Promise.all(
+            calls.map(async (c) => {
+              try {
+                const result = await callTool(target, c.tool, c.arguments, undefined, post);
+                return { text: resultText(result), failed: !!result.isError };
+              } catch (err) {
+                return { text: (err as Error).message, failed: true };
+              }
+            }),
+          );
+          return results.map((r, i) => `### ${i + 1}. ${calls[i].tool}${r.failed ? ' (failed)' : ''}\n${r.text}`).join('\n\n');
+        }
         if (!args.tool) {
           return (await listTools(target, post)).filter((t) => t.name !== 'call_instance').map(({ name, description }) => ({ name, description }));
         }
@@ -346,7 +370,8 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
     },
     {
       name: 'search_text',
-      description: 'Searches file contents in the workspace. Returns matches as "path:line: text".',
+      description:
+        'Searches file contents in the workspace. Returns matches as "path:line: text". With contextLines, the lines around each match are included as "path-line- text" and separate groups are divided by "--", which often saves a read_file.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -356,6 +381,7 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
           include: { type: 'string', description: 'Glob of files to search (default all files).' },
           exclude: { type: 'string', description: `Glob of files to skip. Defaults to "${DEFAULT_EXCLUDE}".` },
           maxResults: { type: 'integer', description: 'Maximum number of matching lines (default 100).' },
+          contextLines: { type: 'integer', description: 'Lines to show before and after each match (default 0, max 10).' },
         },
         required: ['query'],
       },
@@ -372,10 +398,12 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
           throw new Error(`Invalid regular expression: ${(err as Error).message}`);
         }
         const max = limitOf(args.maxResults, 100, 2000);
+        const context = limitOf(args.contextLines, 0, 10);
         const uris = await vscode.workspace.findFiles(String(args.include ?? '**/*'), String(args.exclude ?? DEFAULT_EXCLUDE), 20_000);
         uris.sort((a, b) => a.path.localeCompare(b.path));
         const deadline = Date.now() + 30_000;
-        const matches: string[] = [];
+        const out: string[] = [];
+        let count = 0;
         let note = '';
         search: for (const uri of uris) {
           if (Date.now() > deadline) {
@@ -391,16 +419,40 @@ export function createTools(ctx: ToolContext): ToolDefinition[] {
           }
           if (bytes.subarray(0, 8000).includes(0)) continue;
           const lines = Buffer.from(bytes).toString('utf8').split(/\r?\n/);
+          const file = rel(uri);
+          // Indentation is kept when context is shown, so the code structure stays readable.
+          const text = (n: number) => (context ? lines[n].trimEnd() : lines[n].trim()).slice(0, 300);
+          let shown = -1; // last line of this file already output
+          let until = -1; // last line of context after the previous match
+          const showContext = (from: number, to: number) => {
+            for (let n = Math.max(from, shown + 1); n <= to; n++) {
+              out.push(`${file}-${n + 1}- ${text(n)}`);
+              shown = n;
+            }
+          };
           for (let i = 0; i < lines.length; i++) {
             if (!regex.test(lines[i])) continue;
-            if (matches.length === max) {
+            if (count === max) {
+              showContext(shown + 1, until);
               note = `\n… more matches exist; narrow the search or raise maxResults`;
               break search;
             }
-            matches.push(`${rel(uri)}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
+            count++;
+            showContext(shown + 1, Math.min(until, i - 1));
+            const from = Math.max(0, i - context);
+            if (context && out.length && (shown === -1 || from > shown + 1)) out.push('--');
+            showContext(from, i - 1);
+            out.push(`${file}:${i + 1}: ${text(i)}`);
+            shown = i;
+            until = Math.min(lines.length - 1, i + context);
           }
+          showContext(shown + 1, until);
         }
-        return matches.length ? matches.join('\n') + note : `No matches.${note}`;
+        if (!out.length) return `No matches.${note}`;
+        const result = out.join('\n');
+        if (result.length <= MAX_READ_CHARS) return result + note;
+        const cut = result.slice(0, MAX_READ_CHARS);
+        return `${cut.slice(0, cut.lastIndexOf('\n'))}\n[output truncated; lower contextLines or maxResults, or narrow the search]`;
       },
     },
     {

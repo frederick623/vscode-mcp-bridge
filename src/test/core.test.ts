@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { McpHttpServer, RawToolResult, ToolDefinition } from '../mcpServer';
-import { callTool } from '../peerClient';
+import { batchCalls, callTool } from '../peerClient';
 import { InstanceRecord, Registry, resolveInstance } from '../registry';
 import { relay } from '../stdioProxy';
 import { filterLines } from '../desktopApps';
@@ -91,6 +91,19 @@ test('the scope query parameter limits which tools are listed and callable', asy
 test('batches are answered together, without entries for notifications', async () => {
   const res = await post([{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'ping' }]);
   assert.deepEqual(res.json.map((r: any) => r.id), [1, 2]);
+});
+
+test('batchCalls validates the calls argument of call_instance', () => {
+  assert.deepEqual(batchCalls([{ tool: 'read_file', arguments: { path: 'a' } }, { tool: 'list_files' }]), [
+    { tool: 'read_file', arguments: { path: 'a' } },
+    { tool: 'list_files', arguments: {} },
+  ]);
+  assert.throws(() => batchCalls([]), /non-empty array/);
+  assert.throws(() => batchCalls({ tool: 'read_file' }), /non-empty array/);
+  assert.throws(() => batchCalls(Array(21).fill({ tool: 'read_file' })), /at most 20/);
+  assert.throws(() => batchCalls([{ arguments: {} }]), /calls\[0\] has no tool/);
+  assert.throws(() => batchCalls([{ tool: 'call_instance' }]), /cannot be chained/);
+  assert.throws(() => batchCalls([{ tool: 'read_file', arguments: [1] }]), /must be an object/);
 });
 
 test('registry lists live instances and prunes entries of dead processes', () => {

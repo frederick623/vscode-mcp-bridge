@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 import { McpHttpServer, toToolResult, validateArgs } from './mcpServer';
-import type { Relay } from './peerClient';
+import { READ_ONLY_TOOLS, type Relay } from './peerClient';
 import { InstanceRecord, PublicInstance, Registry, instanceUrl } from './registry';
 import type { WindowRole } from './role';
 import { detectRole, pickModel } from './roleDetector';
@@ -354,14 +354,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           prepareInvocation: ({ input }) => {
             if (mcpName !== 'call_instance') return { invocationMessage: 'Listing the running VS Code windows' };
             const target = String(input.instance);
-            if (!input.tool) return { invocationMessage: `Listing the tools of VS Code window "${target}"` };
-            // Runs the tool in another window, which may write files or run commands there: ask first.
+            if (!input.tool && input.calls === undefined) return { invocationMessage: `Listing the tools of VS Code window "${target}"` };
+            const calls: { tool?: unknown; arguments?: unknown }[] = Array.isArray(input.calls) ? input.calls : [{ tool: input.tool, arguments: input.arguments }];
+            const names = calls.map((c) => String(c?.tool));
+            const label = names.length === 1 ? names[0] : `${names.length} tools (${[...new Set(names)].join(', ')})`;
+            const invocationMessage = `Running ${label} in VS Code window "${target}"`;
+            // Reading needs no confirmation; anything that may write files or run commands there does.
+            if (names.every((n) => READ_ONLY_TOOLS.has(n))) return { invocationMessage };
             return {
-              invocationMessage: `Running ${String(input.tool)} in VS Code window "${target}"`,
+              invocationMessage,
               confirmationMessages: {
                 title: 'Run a tool in another VS Code window?',
                 message: new vscode.MarkdownString(
-                  `Run \`${String(input.tool)}\` in window **${target}** with:\n\n\`\`\`json\n${JSON.stringify(input.arguments ?? {}, null, 2)}\n\`\`\``,
+                  `Run in window **${target}**:\n\n\`\`\`json\n${JSON.stringify(input.calls ?? { tool: input.tool, arguments: input.arguments ?? {} }, null, 2)}\n\`\`\``,
                 ),
               },
             };
