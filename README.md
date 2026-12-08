@@ -58,20 +58,17 @@ it asks your language model (GitHub Copilot, through VS Code's Language Model AP
 the top-level file listing, the most common file types and excerpts of the README and manifest files
 (`package.json`, `pom.xml`, …). The answer is stored in the window's workspace state, not in your settings.
 
-- VS Code only lets an extension use the model after you allowed it once. Until then nothing is sent; you get
-  a single offer, or run **MCP Bridge: Detect Window Role** yourself (also to detect again later).
-- Detection is skipped in untrusted workspaces and when `mcpBridge.autoDetectRole` is off.
-- A role you set always wins: run **MCP Bridge: Set Window Role** (pre-filled with the detected one) or set
-  `mcpBridge.role` / `mcpBridge.roleDescription` in the workspace settings. Do this when the guess is wrong
-  or two windows end up with the same role.
+If you want more control, run **MCP Bridge: Set Window Role** (pre-filled with the detected one) or set
+`mcpBridge.role` / `mcpBridge.roleDescription` in the workspace settings. Do this when the guess is wrong 
+or two windows end up with the same role.
 
 Examples:
 
 | Window | `role` | `roleDescription` |
 | --- | --- | --- |
-| shop-web | `frontend` | React storefront. UI bugs, API calls to the order service. |
-| order-service | `backend` | Spring Boot REST API and database migrations. |
-| prod-logs | `prod-logs` | Read-only production logs, one folder per day. Do not edit. |
+| Trading GUI | `frontend` | Trading screen. |
+| Trading server | `backend` | System backend and database migrations. |
+| PROD logs | `prod-logs` | Read-only production logs, one folder per day. Do not edit. |
 
 `list_instances` returns the role and description of every window, the role appears in the server name the
 chat sees (`VS Code: order-service [backend]`), and `call_instance` accepts a role as its target.
