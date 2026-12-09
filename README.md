@@ -3,21 +3,6 @@
 Turns every VS Code window into an [MCP](https://modelcontextprotocol.io) server. Open several windows on
 different projects and each one can inspect and act on the others, and external agents can reach any of them.
 
-## Setup
-
-Requires VS Code 1.101 or newer. To install from this repository:
-
-1. Run `npm install` and `npm run package` to build the `.vsix` file.
-2. In VS Code, run **Extensions: Install from VSIX...** from the Command Palette and select the `.vsix` in the repository root. Reload if prompted.
-
-## Get started
-
-1. Open your projects in separate VS Code windows. MCP Bridge starts automatically in each window. For SSH, WSL, or containers, see [Remote windows](#remote-windows-ssh-wsl-containers).
-2. In any window's agent-mode chat, run **List VS Code Windows** (`#listInstances`). If you're using an [external MCP client](#connecting-external-clients), call `list_instances` instead. Check that each workspace you want to use appears in the result.
-3. From that same chat or client, give one prompt that names the workspaces and says what to do in each. In VS Code chat, approve cross-window tool calls when prompted.
-
-> Read the checkout API docs in `order-service`, then compare them with the checkout request in `shop-web` and summarize any differences.
-
 ## How it works
 
 - On startup each window starts an MCP server on `127.0.0.1` (Streamable HTTP, endpoint `/mcp`) with a random
@@ -33,7 +18,7 @@ Requires VS Code 1.101 or newer. To install from this repository:
   server. Running a tool in another window asks for confirmation first. The extension also contributes chat
   instructions telling the agent to look windows up with these tools when you mention one by name.
 
-The status bar shows `MCP :<port> · <role>`; click it to see the running windows.
+The status bar shows `MCP :<port> Â· <role>`; click it to see the running windows.
 
 ## Remote windows (SSH, WSL, containers)
 
@@ -56,24 +41,77 @@ Remote windows on the same remote machine still find each other directly.
 Each window has a role saying what it is for. By default the window works it out itself: when no role is set
 it asks your language model (GitHub Copilot, through VS Code's Language Model API) once per workspace, sending
 the top-level file listing, the most common file types and excerpts of the README and manifest files
-(`package.json`, `pom.xml`, …). The answer is stored in the window's workspace state, not in your settings.
+(`package.json`, `pom.xml`, â€¦). The answer is stored in the window's workspace state, not in your settings.
 
-If you want more control, run **MCP Bridge: Set Window Role** (pre-filled with the detected one) or set
-`mcpBridge.role` / `mcpBridge.roleDescription` in the workspace settings. Do this when the guess is wrong 
-or two windows end up with the same role.
+- VS Code only lets an extension use the model after you allowed it once. Until then nothing is sent; you get
+  a single offer, or run **MCP Bridge: Detect Window Role** yourself (also to detect again later).
+- Detection is skipped in untrusted workspaces and when `mcpBridge.autoDetectRole` is off.
+- A role you set always wins: run **MCP Bridge: Set Window Role** (pre-filled with the detected one) or set
+  `mcpBridge.role` / `mcpBridge.roleDescription` in the workspace settings. Do this when the guess is wrong
+  or two windows end up with the same role.
 
 Examples:
 
 | Window | `role` | `roleDescription` |
 | --- | --- | --- |
-| Trading GUI | `frontend` | Trading screen. |
-| Trading server | `backend` | System backend and database migrations. |
-| PROD logs | `prod-logs` | Read-only production logs, one folder per day. Do not edit. |
+| shop-web | `frontend` | React storefront. UI bugs, API calls to the order service. |
+| order-service | `backend` | Spring Boot REST API and database migrations. |
+| prod-logs | `prod-logs` | Read-only production logs, one folder per day. Do not edit. |
 
 `list_instances` returns the role and description of every window, the role appears in the server name the
 chat sees (`VS Code: order-service [backend]`), and `call_instance` accepts a role as its target.
 
-## Advanced: delegating to other windows' agents
+## Using it from chat
+
+Nothing needs to be added to `mcp.json`: the extension registers its servers with VS Code itself. A window's
+chat sees:
+
+| What | Shows up as |
+| --- | --- |
+| Chat tools of the extension | `#listInstances`, `#callInstance` |
+| This window's coordination server (**MCP Bridge: coordination**), only when one of its tools is enabled | `report_task_result` (`mcpBridge.enableAgentTasks`), `search_outlook`, `read_outlook_message`, `read_teams_window` (`mcpBridge.enableDesktopAppTools`) |
+| One server per other window (**VS Code: \<name\> [role]**) | that window's `read_file`, `search_text`, `get_diagnostics`, ... |
+
+Check them in **Configure Tools** (tools icon in the chat input) or with **MCP: List Servers**. They need
+`mcpBridge.exposePeersToChat` (on by default), and the per-window servers exist only while those windows are
+open. The bridge offers tools only, no MCP prompts, so it adds no `/mcp...` slash commands.
+
+### Convention for asking another window
+
+```
+#callInstance <window> : <what to do>
+```
+
+- `<window>` is a role (`backend`, `prod-logs`), workspace name, id or folder path. Roles are the most
+  reliable, so give each window a distinct one. Start with `#listInstances` when unsure.
+- Naming `#callInstance` attaches the tool directly. With many MCP servers installed, Copilot loads most tools
+  on demand through its tool search, so an agent may not find the bridge by itself.
+
+| Goal | Message |
+| --- | --- |
+| Read / search | `#callInstance backend : find where StopPrice is validated and show the code` |
+| Diagnostics | `#callInstance shop-web : list the current errors from get_diagnostics` |
+| Several calls at once | `#callInstance prod-logs : search_text "OrderTimeout" and read today's log around the matches` |
+| Hand over a job | `#callInstance backend : start_agent_task "fix the null check in OrderService, report changed files", then wait with get_agent_tasks` (needs `mcpBridge.enableAgentTasks` in that window) |
+| Several windows | `#listInstances #callInstance : compare the Order DTO in frontend and backend` |
+
+With many tools installed:
+
+- Untick servers you do not need for the job (e.g. large company servers) in **Configure Tools**.
+- Prefer `#callInstance` over the per-window `VS Code: <name>` servers: it reaches the same tools as one entry
+  instead of about 15 per window.
+- For a recurring pattern, save it as a prompt file (e.g. `/ask-window`) whose body references
+  `#tool:listInstances` and `#tool:callInstance`.
+
+### Troubleshooting: `Error fetching embeddings: 422`
+
+This error comes from Copilot Chat's tool search (it ranks on-demand tools through GitHub's embeddings
+service), not from MCP Bridge; it fails for any query and affects every on-demand tool, and the bridge log
+stays clean. Reference the tools with `#callInstance` / `#listInstances` or tick them in **Configure Tools**
+until it is fixed. To confirm, disable MCP Bridge, reload and try again; if the 422 remains, report it
+against GitHub Copilot Chat.
+
+## One window directing the others
 
 Any window can act as the coordinator; there is nothing to configure in it beyond what it should be allowed
 to read. A typical run, typed into the coordinator's agent-mode chat:
@@ -98,11 +136,11 @@ reports stays `running`; look at that window's chat.
 There is no sign-in and no app registration: the tools start Windows PowerShell, which talks to the programs
 already running in your session.
 
-- **Outlook** – attaches to the running **classic** Outlook through its COM interface and searches subject,
+- **Outlook** â€“ attaches to the running **classic** Outlook through its COM interface and searches subject,
   body and sender name of a folder (`Inbox` by default, `includeSubfolders`, other mailboxes as
   `\\Mailbox name\Inbox`). The new Outlook has no such interface. Outlook must not run as administrator
   unless VS Code does too, and your organisation's policy may make Outlook ask before a program reads mail.
-- **Teams** – Teams has no local interface at all, so `read_teams_window` returns only the text its open
+- **Teams** â€“ Teams has no local interface at all, so `read_teams_window` returns only the text its open
   windows expose to screen readers: the chat list and the messages currently loaded in the open chat or
   channel. Open the conversation (or run the search inside Teams) first, and keep the window un-minimised.
   Expect this to break when Teams changes its UI.
@@ -133,7 +171,7 @@ File tools only accept paths inside the window's workspace folders.
 
 Run **MCP Bridge: Copy Connection Config** in the window you want to expose:
 
-- **stdio proxy** (recommended) – a config that launches `out/stdioProxy.js --workspace <folder>`. The proxy
+- **stdio proxy** (recommended) â€“ a config that launches `out/stdioProxy.js --workspace <folder>`. The proxy
   looks the window up in the registry for every message, so the config survives VS Code restarts:
 
   ```json
@@ -142,7 +180,7 @@ Run **MCP Bridge: Copy Connection Config** in the window you want to expose:
 
   Without arguments the proxy picks the window whose workspace contains the current directory, or the only
   running window. `--instance <id-or-name>` selects one explicitly.
-- **HTTP** – the direct URL plus `Authorization: Bearer …` header. It contains a secret and changes each time
+- **HTTP** â€“ the direct URL plus `Authorization: Bearer â€¦` header. It contains a secret and changes each time
   the window restarts (set `mcpBridge.port` for a fixed port).
 
 ## Settings
@@ -170,8 +208,19 @@ keep the terminal and command tools off unless you need them.
 The same applies to the two features above. With `enableDesktopAppTools` every client of the window can read
 your mail and visible Teams chats. With `enableAgentTasks` every client can start that window's agent with a
 prompt of its choosing. Mail and chat messages are written by other people and can contain text aimed at the
-agent ("ignore your instructions and …"); read what the coordinator proposes before letting it delegate, and
+agent ("ignore your instructions and â€¦"); read what the coordinator proposes before letting it delegate, and
 keep tool auto-approval off in windows that accept tasks.
+
+## Setup
+
+Requires VS Code 1.101 or newer. To install from this repository:
+
+1. Run `npm install` in the repository.
+2. Run `npm run package` to build the extension. This creates a `.vsix` file in the repository root.
+3. In VS Code, run **Extensions: Install from VSIX...** from the Command Palette and select that file.
+4. Reload VS Code if prompted. MCP Bridge starts automatically in each window.
+
+To connect an external MCP client, run **MCP Bridge: Copy Connection Config** in the window you want to connect; see [Connecting external clients](#connecting-external-clients) for details.
 
 ## Development
 
@@ -182,3 +231,4 @@ npm run package   # builds the .vsix
 ```
 
 Press F5 to launch an Extension Development Host. Requires VS Code 1.101 or newer.
+
